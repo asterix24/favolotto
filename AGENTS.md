@@ -20,7 +20,7 @@ The README is the source of truth for hardware setup, configuration and the HTTP
 | `*.go` (root) | Core package `favolotto`: components wired together in `favolotto.go` |
 | `internal/pn532/` | PN532 driver (libnfc, cgo), build tag `pn532` |
 | `internal/nfc_serial/` | Serial/UART reader driver (pure Go), build tag `nfc_serial` |
-| `internal/colors/` | LED colors |
+| `internal/colors/` | LED colors and effect frames (rainbow, breathe, wipe) |
 | `web/` | Vue 3 + Vite + Tailwind 4 frontend; `web/web.go` embeds `web/dist` |
 | `system/` | Rpi config (`config.json`), systemd unit, Debian maintainer scripts |
 | `script/` | `fake_serial` (socat fake NFC reader for development), `reset_nfc_serial` |
@@ -40,9 +40,44 @@ The README is the source of truth for hardware setup, configuration and the HTTP
   or the dev console.
 - **IoMgr** (`iomgr.go`): owns the GPIOs from the config (buttons, `nfc_reset`, `nfc_isp`) and pulses the reset line.
 - **Buttons** (`buttons.go`): poll the pins (active low, pull-up) and send their `btn_fn` command when released.
-- **LED** (`led.go`): drives the LEDs over SPI.
+- **LED** (`led.go`): drives the 3 APA102 LEDs of the audio HAT over SPI. It receives a `colors.Color`
+  on `ledColor`: a fixed color, or an effect (see below).
 - **HTTP** (`http.go`): API under `/api/v1/` (songs, tags, current tag, player status and control)
   plus the embedded frontend on `/`. `tags.go` keeps the last 50 NFC reads in memory.
+
+### LED feedback
+
+Colors and effects sent by `audio.go`:
+
+| Event | LED |
+| --- | --- |
+| song started (`play`) | `RainbowIn`: rainbow running one way while fading in, then green |
+| paused | `BlueBreath`: blue dimming twice, then steady blue |
+| resumed | green |
+| song finished by itself | `RainbowOut`: `RainbowIn` played backwards, then off |
+| stopped (`Stop` command) | `WhiteWipe`: white LEDs switching off one at a time, then off |
+| file missing / player error | red for 2 seconds |
+
+Effects are values of `colors.Color` mapped in `effects` (`led.go`) to their frames and the color
+shown when they end. `LED.loop` plays a frame every `effectFrame` (30 ms, `effectSteps` = 50 frames)
+without blocking the channel: a new color interrupts the running effect. To add an effect, add a
+`Color` constant and a frame generator in `internal/colors`, then an entry in `effects`.
+The frame logic is independent of SPI (`loop` takes a `show` function), so it is tested without hardware.
+
+### mpg123 events
+
+The `@P` status lines of mpg123 (`-R`) don't map one to one to state changes. Checked on mpg123 v1:
+
+- `LOAD` → `@P 2` (reported as `evResumed`, even if the song was not paused)
+- `PAUSE` → `@P 1`, again → `@P 2`
+- `STOP` → `@P 0`
+- natural end of the song → `@P 3` then `@P 0`
+
+`Audio.onEvent` therefore ignores `evResumed` unless paused and `evStopped` when already stopped;
+the `Stop` command updates the state and the LED itself. Otherwise the extra events would cut off
+the LED effects. `audio_test.go` replays these sequences with a fake player: keep it in sync if
+the player behaviour changes. With `-o dummy` mpg123 decodes without real-time timing and every
+song ends at once, so use a real output (e.g. with `V 0`) to test it by hand.
 
 ### NFC drivers and build tags
 
@@ -95,7 +130,7 @@ The lint tools are installed with `go install` (see the workflow).
   Components stay decoupled: they talk through channels and stop when the context is done.
   Shared state read by the HTTP server is protected by a mutex (see `Audio.Status`, `tagLog`).
 - Tests sit next to the code (`*_test.go`); hardware-dependent code is tested through its pure parts
-  (config parsing, frame parsing, the command player).
+  (config parsing, frame parsing, the command player, LED frames and loop, audio state with a fake player).
 - Dependencies are vendored in `vendor/`: after changing `go.mod` run `go mod tidy && go mod vendor`
   and commit the result. Never hand-edit `vendor/`.
 - Frontend: Vue 3 SFCs in `web/src/components/` (one page per component), polling via
