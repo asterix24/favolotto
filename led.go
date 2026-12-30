@@ -3,12 +3,32 @@ package favolotto
 import (
 	"context"
 	"log"
+	"time"
 
 	"github.com/tommyblue/favolotto/internal/colors"
 	"periph.io/x/conn/v3/physic"
 	"periph.io/x/conn/v3/spi"
 	"periph.io/x/host/v3/sysfs"
 )
+
+const (
+	effectFrame = 30 * time.Millisecond // time between two frames of an effect
+	effectSteps = 50                    // frames of an effect: 1.5 seconds
+)
+
+// effect is an animation, followed by a fixed color when it ends.
+type effect struct {
+	frames [][][]byte
+	then   colors.Color
+}
+
+// effects maps the effect colors to their animation.
+var effects = map[colors.Color]effect{
+	colors.RainbowIn:  {colors.Rainbow(effectSteps, false), colors.Green}, // song started: playing
+	colors.RainbowOut: {colors.Rainbow(effectSteps, true), colors.Black},  // song ended: off
+	colors.BlueBreath: {colors.Breathe(colors.Blue, 2, effectSteps), colors.Blue},
+	colors.WhiteWipe:  {colors.Wipe(colors.White, effectSteps), colors.Black},
+}
 
 type LED struct {
 	conn spi.Conn
@@ -35,20 +55,53 @@ func (l *LED) Run(ctx context.Context) {
 
 	l.conn = conn
 
+	l.loop(ctx, l.updateLEDs)
+	log.Println("LED context done")
+}
+
+// loop shows the colors received on the channel. Effects are animated
+// frame by frame; a new color received meanwhile interrupts them.
+func (l *LED) loop(ctx context.Context, show func([][]byte)) {
+	var (
+		cur    effect
+		frame  int
+		ticker *time.Ticker
+		tick   <-chan time.Time // nil when no effect is running
+	)
+	stopEffect := func() {
+		if ticker != nil {
+			ticker.Stop()
+			ticker, tick = nil, nil
+		}
+	}
+	defer stopEffect()
+
 	for {
 		select {
 		case <-ctx.Done():
-			log.Println("LED context done")
-			l.setColor(colors.Black)
+			show(colors.Black.ToLeds())
 			return
 		case color := <-l.ch:
-			l.setColor(color)
+			stopEffect()
+			e, ok := effects[color]
+			if !ok {
+				show(color.ToLeds())
+				continue
+			}
+			cur, frame = e, 1
+			show(e.frames[0])
+			ticker = time.NewTicker(effectFrame)
+			tick = ticker.C
+		case <-tick:
+			if frame < len(cur.frames) {
+				show(cur.frames[frame])
+				frame++
+				continue
+			}
+			stopEffect()
+			show(cur.then.ToLeds())
 		}
 	}
-}
-
-func (l *LED) setColor(color colors.Color) {
-	l.updateLEDs(color.ToLeds())
 }
 
 func (l *LED) updateLEDs(colors [][]byte) {

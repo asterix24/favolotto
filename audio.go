@@ -144,24 +144,34 @@ func (a *Audio) Run(ctx context.Context) {
 	}
 }
 
+// onEvent updates the state on a player event. mpg123 reports more events
+// than the state changes: "playing" after every LOAD, and "stopped" after the
+// end of a song and after a STOP. Those are ignored, so that they don't
+// interrupt the LED effect of the actual change.
 func (a *Audio) onEvent(ev playerEvent) {
 	switch ev {
 	case evStopped:
+		if a.state == StateStopped {
+			return // already handled: song finished or Stop command
+		}
 		log.Println("Audio stopped")
 		a.setState(StateStopped, "")
-		a.ledColor <- colors.Black
+		a.ledColor <- colors.WhiteWipe
 	case evPaused:
 		log.Println("Audio paused")
 		a.setState(StatePaused, a.currentFile)
-		a.ledColor <- colors.Blue
+		a.ledColor <- colors.BlueBreath
 	case evResumed:
+		if a.state != StatePaused {
+			return // a song was loaded: play already shows it
+		}
 		log.Println("Audio resumed")
 		a.setState(StatePlaying, a.currentFile)
 		a.ledColor <- colors.Green
 	case evFinished:
 		log.Println("Audio finished")
 		a.setState(StateStopped, "")
-		a.ledColor <- colors.Black
+		a.ledColor <- colors.RainbowOut
 	}
 }
 
@@ -185,7 +195,7 @@ func (a *Audio) play(fname string) {
 		return
 	}
 	a.setState(StatePlaying, fname)
-	a.ledColor <- colors.Green
+	a.ledColor <- colors.RainbowIn
 }
 
 func (a *Audio) control(cmd string) {
@@ -200,8 +210,14 @@ func (a *Audio) control(cmd string) {
 		}
 		a.player.togglePause()
 	case Stop:
+		if a.state == StateStopped {
+			log.Println("Stop ignored: not playing")
+			return
+		}
 		a.player.stop()
+		log.Println("Audio stopped")
 		a.setState(StateStopped, "")
+		a.ledColor <- colors.WhiteWipe
 	case Volume:
 		volume := volumes[0]
 		for i, v := range volumes {
